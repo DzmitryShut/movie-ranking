@@ -32,6 +32,7 @@
   const RUSSIAN_PAGES = 3;
   const CONCURRENCY = 8;
   const SWIPE_DISTANCE = 100;
+  const TAP_SLOP = 10;
   const TMDB_NOTICE = 'This product uses the TMDB API but is not endorsed or certified by TMDB.';
 
   const { createGistStore, createServerStore, detectServer, SyncAuthError } = window.MovieSync;
@@ -816,6 +817,7 @@
     function versus(film, caption, preferNewFilm) {
       return h('button', { class: 'versus', on: { click: () => choose(preferNewFilm) } },
         poster(film, 'w500'),
+        h('span', { class: 'stamp yes', textContent: 'ЛУЧШЕ', 'aria-hidden': 'true' }),
         h('span', { class: 'versus-title', textContent: film.title }),
         h('span', { class: 'muted', textContent: `${film.year} · ${caption}` }));
     }
@@ -848,9 +850,12 @@
             textContent: `Осталось добавить: ${waiting}. Для этого фильма ещё вопросов: до ${comparisonsLeft(data.insertion)}`,
           })),
         h('h1', { class: 'center', textContent: 'Какой лучше?' }),
-        h('div', { class: 'versus-grid' },
+        h('p', { class: 'muted center', textContent: 'Свайпни в сторону лучшего или нажми на него' }),
+        swipePair(
           versus(filmOf(data.insertion.filmId), 'новый', true),
-          versus(filmOf(data.ranking[index]), `сейчас ${index + 1}-е место`, false)),
+          versus(filmOf(data.ranking[index]), `сейчас ${index + 1}-е место`, false),
+          choose,
+        ),
         h('div', { class: 'center' }, h('button', {
           textContent: '↩ Отменить',
           title: 'Backspace',
@@ -866,6 +871,55 @@
     }
 
     render();
+  }
+
+  // Two posters side by side: a swipe towards one picks it, as a tap on it does.
+  // pick(true) means the left one is better.
+  function swipePair(left, right, pick) {
+    const grid = h('div', { class: 'versus-grid' }, left, right);
+    const [leftStamp, rightStamp] = [left, right].map((side) => side.querySelector('.stamp'));
+    let startX = null;
+    let dx = 0;
+    let dragging = false;
+
+    function lean(amount) {
+      grid.style.transform = amount ? `translateX(${amount * 24}px)` : '';
+      leftStamp.style.opacity = Math.max(-amount, 0);
+      rightStamp.style.opacity = Math.max(amount, 0);
+      left.style.opacity = 1 - Math.max(amount, 0) * 0.5;
+      right.style.opacity = 1 - Math.max(-amount, 0) * 0.5;
+    }
+
+    grid.addEventListener('pointerdown', (event) => {
+      startX = event.clientX;
+      dx = 0;
+      dragging = false;
+    });
+    grid.addEventListener('pointermove', (event) => {
+      if (startX === null) return;
+      dx = event.clientX - startX;
+      // A short wobble is still a tap on a poster.
+      if (!dragging && Math.abs(dx) > TAP_SLOP) {
+        dragging = true;
+        grid.setPointerCapture(event.pointerId);
+      }
+      if (dragging) lean(Math.max(-1, Math.min(dx / SWIPE_DISTANCE, 1)));
+    });
+    const finish = () => {
+      if (startX === null) return;
+      startX = null;
+      if (!dragging) return;
+      if (dx < -SWIPE_DISTANCE) pick(true);
+      else if (dx > SWIPE_DISTANCE) pick(false);
+      else lean(0);
+    };
+    grid.addEventListener('pointerup', finish);
+    grid.addEventListener('pointercancel', finish);
+    // The click that ends a swipe must not also count as a tap.
+    grid.addEventListener('click', (event) => {
+      if (dragging) event.stopPropagation();
+    }, true);
+    return grid;
   }
 
   // One watched film with its rating controls, on the ranking screen and on a person's page.

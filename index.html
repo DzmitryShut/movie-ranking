@@ -135,13 +135,20 @@
   }
 
   /* Width follows the window height so both posters and the undo button stay on screen. */
-  .compare { max-width: min(720px, calc((100vh - 300px) * 4 / 3)); min-width: 300px; margin: 0 auto; }
+  .compare { max-width: min(720px, calc((100vh - 335px) * 4 / 3)); min-width: 300px; margin: 0 auto; }
   @supports (height: 100dvh) {
-    .compare { max-width: min(720px, calc((100dvh - 300px) * 4 / 3)); }
+    .compare { max-width: min(720px, calc((100dvh - 335px) * 4 / 3)); }
   }
   .center { text-align: center; }
-  .versus-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  .versus-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 12px;
+    touch-action: pan-y;
+    user-select: none;
+  }
   .versus {
+    position: relative;
     display: flex;
     flex-direction: column;
     justify-content: flex-start;
