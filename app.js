@@ -568,9 +568,6 @@
     const films = personFilms(credits, role, today());
     const doneKey = `${role}:${person.id}`;
     const history = [];
-    let busy = false;
-    // A right swipe says "seen" and leaves the card up, waiting for a bucket.
-    let asking = false;
 
     function top(...children) {
       return h('div', { class: 'row spread' },
@@ -591,71 +588,19 @@
       }
     }
 
-    function record(film, status, bucket, direction) {
-      if (busy) return;
-      busy = true;
-      asking = false;
-      const card = app.querySelector('.card');
-      card.classList.add('flying');
-      card.style.transform = `translateX(${direction * 120}%) rotate(${direction * 12}deg)`;
-      setTimeout(() => {
+    function record(film, seen) {
+      flyAway(seen, () => {
         data.answers[film.id] = {
-          status,
+          status: seen ? 'seen' : 'unseen',
           title: film.title,
           year: film.year,
           poster: film.poster,
           at: Date.now(),
-          ...(bucket ? { bucket } : {}),
         };
         commit();
         history.push(film.id);
-        busy = false;
         render();
-      }, 150);
-    }
-
-    function goRight(film) {
-      if (asking) {
-        record(film, 'seen', null, 1);
-        return;
-      }
-      asking = true;
-      render();
-    }
-
-    function goLeft(film) {
-      record(film, 'unseen', null, -1);
-    }
-
-    function attachSwipe(card, seenStamp, unseenStamp, film) {
-      const restingSeen = asking ? 1 : 0;
-      let startX = null;
-      let dx = 0;
-      card.addEventListener('pointerdown', (event) => {
-        startX = event.clientX;
-        card.setPointerCapture(event.pointerId);
       });
-      card.addEventListener('pointermove', (event) => {
-        if (startX === null) return;
-        dx = event.clientX - startX;
-        card.style.transform = `translateX(${dx}px) rotate(${dx / 20}deg)`;
-        seenStamp.style.opacity = Math.max(restingSeen, Math.min(Math.max(dx, 0) / SWIPE_DISTANCE, 1));
-        unseenStamp.style.opacity = Math.min(Math.max(-dx, 0) / SWIPE_DISTANCE, 1);
-      });
-      const finish = () => {
-        if (startX === null) return;
-        startX = null;
-        if (dx > SWIPE_DISTANCE) goRight(film);
-        else if (dx < -SWIPE_DISTANCE) goLeft(film);
-        else {
-          card.style.transform = '';
-          seenStamp.style.opacity = restingSeen;
-          unseenStamp.style.opacity = 0;
-        }
-        dx = 0;
-      };
-      card.addEventListener('pointerup', finish);
-      card.addEventListener('pointercancel', finish);
     }
 
     function refresh() {
@@ -699,56 +644,84 @@
 
       const film = deck[0];
       if (deck[1] && deck[1].poster) new Image().src = imageUrl(deck[1].poster, 'w500');
-      const seenStamp = h('span', { class: 'stamp seen', textContent: 'ВИДЕЛ' });
-      const unseenStamp = h('span', { class: 'stamp unseen', textContent: 'НЕ ВИДЕЛ' });
-      seenStamp.style.opacity = asking ? 1 : 0;
       const yearLine = (film.originalTitle && film.originalTitle !== film.title
         ? `${film.originalTitle}, ${film.year}`
         : film.year) + (film.producedOnly ? ' · продюсер' : '');
-      const card = h('article', { class: 'card fit' },
-        poster(film, 'w500'),
-        seenStamp,
-        unseenStamp,
-        h('div', { class: 'info' },
-          h('h2', { textContent: film.title }),
-          h('p', { class: asking ? 'prompt' : 'muted', textContent: asking ? 'Видел. Выбери корзину' : yearLine })));
-      attachSwipe(card, seenStamp, unseenStamp, film);
 
       show(h('div', { class: 'stack' },
         h('div', { class: 'sort stack' },
           top(`${person.name}: отмечено ${personProgress(films, data.answers).marked}, осталось ${deck.length}`),
-          card,
-          h('div', { class: asking ? 'buckets asking' : 'buckets' }, BUCKETS.map((bucket, index) => h('button', {
-            textContent: `${index + 1}. ${bucket.label}`,
-            on: { click: () => record(film, 'seen', bucket.id, 1) },
-          }))),
+          swipeCard(film, yearLine, { yes: 'ВИДЕЛ', no: 'НЕ ВИДЕЛ' }, (seen) => record(film, seen)),
           h('div', { class: 'actions' },
-            h('button', { class: 'no', textContent: '✕ Не видел', on: { click: () => goLeft(film) } }),
+            h('button', { class: 'no', textContent: '✕ Не видел', on: { click: () => record(film, false) } }),
             undoButton,
-            h('button', {
-              class: 'yes',
-              textContent: asking ? 'Выберу потом' : '✓ Видел',
-              on: { click: () => goRight(film) },
-            }))),
+            h('button', { class: 'yes', textContent: '✓ Видел', on: { click: () => record(film, true) } }))),
         watchedSections()));
       keyHandler = (event) => {
         if (event.repeat) return;
-        const bucket = BUCKETS[Number(event.key) - 1];
-        if (bucket) record(film, 'seen', bucket.id, 1);
-        else if (event.key === 'ArrowRight') goRight(film);
-        else if (event.key === 'ArrowLeft') goLeft(film);
-        else if (event.key === 'Backspace') {
-          if (asking) {
-            asking = false;
-            render();
-          } else {
-            undo();
-          }
-        }
+        if (event.key === 'ArrowRight') record(film, true);
+        else if (event.key === 'ArrowLeft') record(film, false);
+        else if (event.key === 'Backspace') undo();
       };
     }
 
     render();
+  }
+
+  // A film card answered by a swipe: right says yes, left says no.
+  function swipeCard(film, caption, stamps, answer) {
+    const yesStamp = h('span', { class: 'stamp yes', textContent: stamps.yes });
+    const noStamp = h('span', { class: 'stamp no', textContent: stamps.no });
+    const card = h('article', { class: 'card fit' },
+      poster(film, 'w500'),
+      yesStamp,
+      noStamp,
+      h('div', { class: 'info' },
+        h('h2', { textContent: film.title }),
+        h('p', { class: 'muted', textContent: caption })));
+    let startX = null;
+    let dx = 0;
+    card.addEventListener('pointerdown', (event) => {
+      startX = event.clientX;
+      card.setPointerCapture(event.pointerId);
+    });
+    card.addEventListener('pointermove', (event) => {
+      if (startX === null) return;
+      dx = event.clientX - startX;
+      card.style.transform = `translateX(${dx}px) rotate(${dx / 20}deg)`;
+      yesStamp.style.opacity = Math.min(Math.max(dx, 0) / SWIPE_DISTANCE, 1);
+      noStamp.style.opacity = Math.min(Math.max(-dx, 0) / SWIPE_DISTANCE, 1);
+    });
+    const finish = () => {
+      if (startX === null) return;
+      startX = null;
+      if (dx > SWIPE_DISTANCE) answer(true);
+      else if (dx < -SWIPE_DISTANCE) answer(false);
+      else {
+        card.style.transform = '';
+        yesStamp.style.opacity = 0;
+        noStamp.style.opacity = 0;
+      }
+      dx = 0;
+    };
+    card.addEventListener('pointerup', finish);
+    card.addEventListener('pointercancel', finish);
+    return card;
+  }
+
+  // Throws the card off to the side it was answered with, then acts; repeat answers wait for it.
+  let cardFlying = false;
+  function flyAway(yes, then) {
+    if (cardFlying) return;
+    cardFlying = true;
+    const direction = yes ? 1 : -1;
+    const card = app.querySelector('.card');
+    card.classList.add('flying');
+    card.style.transform = `translateX(${direction * 120}%) rotate(${direction * 12}deg)`;
+    setTimeout(() => {
+      cardFlying = false;
+      then();
+    }, 150);
   }
 
   function downloadBackup() {
