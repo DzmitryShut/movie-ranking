@@ -122,19 +122,17 @@
   .actions .yes { color: var(--seen); }
   .actions .no { color: var(--unseen); }
 
-  /* The poster gives way to the window height; the bucket buttons keep their width. */
+  /* The poster gives way to the window height, so the buttons under it stay on screen. */
   .sort { max-width: 360px; margin: 0 auto; }
-  .card.still { cursor: default; }
   .card.fit img, .card.fit .noposter {
-    height: min(540px, calc(100vh - 390px));
+    height: min(540px, calc(100vh - 300px));
     /* On a phone 100vh ignores the address bar; dvh counts what is really visible. */
-    height: min(540px, calc(100dvh - 390px));
+    height: min(540px, calc(100dvh - 300px));
     min-height: 160px;
     aspect-ratio: auto;
     object-fit: contain;
     background: transparent;
   }
-  .buckets { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 
   /* Width follows the window height so both posters and the undo button stay on screen. */
   .compare { max-width: min(720px, calc((100vh - 300px) * 4 / 3)); min-width: 300px; margin: 0 auto; }

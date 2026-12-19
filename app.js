@@ -1,12 +1,11 @@
 (function () {
   const {
-    BUCKETS,
     aggregatePeople,
     buildDeck,
     personFilms,
     personProgress,
     seenFilms,
-    unsortedFilms,
+    unratedFilms,
     pendingFilms,
     normalizeData,
     decideSync,
@@ -97,9 +96,9 @@
     saveData();
   }
 
-  function setFilmBucket(id, bucket) {
-    if (bucket) data.answers[id].bucket = bucket;
-    else delete data.answers[id].bucket;
+  function setFilmLiked(id, liked) {
+    if (liked === undefined) delete data.answers[id].liked;
+    else data.answers[id].liked = liked;
     data.answers[id].changedAt = Date.now();
     commit();
   }
@@ -532,7 +531,7 @@
       }, 300);
     }
 
-    const toSort = unsortedFilms(data.answers).length + pendingFilms(data.answers, data.ranking).length;
+    const toSort = unratedFilms(data.answers).length + pendingFilms(data.answers, data.ranking).length;
     show(h('div', { class: 'stack' },
       header('Мои фильмы',
         h('button', {
@@ -744,24 +743,26 @@
     return { ...data.answers[id], id };
   }
 
-  function showSorting(backTab) {
+  function showLiking(backTab) {
     const history = [];
 
     function undo() {
       const id = history.pop();
       if (id === undefined) return;
-      setFilmBucket(id, null);
+      setFilmLiked(id, undefined);
       render();
     }
 
-    function choose(film, bucket) {
-      setFilmBucket(film.id, bucket);
-      history.push(film.id);
-      render();
+    function choose(film, liked) {
+      flyAway(liked, () => {
+        setFilmLiked(film.id, liked);
+        history.push(film.id);
+        render();
+      });
     }
 
     function render() {
-      const queue = unsortedFilms(data.answers);
+      const queue = unratedFilms(data.answers);
       if (!queue.length) {
         if (pendingFilms(data.answers, data.ranking).length) showCompare(backTab);
         else showRating(backTab);
@@ -772,26 +773,21 @@
       show(h('div', { class: 'sort stack' },
         h('div', { class: 'row spread' },
           h('button', { textContent: '← К рейтингу', on: { click: () => showRating(backTab) } }),
-          h('span', { class: 'muted', textContent: `Осталось разложить: ${queue.length}` })),
-        h('article', { class: 'card still fit' },
-          poster(film, 'w500'),
-          h('div', { class: 'info' },
-            h('h2', { textContent: film.title }),
-            h('p', { class: 'muted', textContent: film.year }))),
-        h('div', { class: 'buckets' }, BUCKETS.map((bucket, index) => h('button', {
-          textContent: `${index + 1}. ${bucket.label}`,
-          on: { click: () => choose(film, bucket.id) },
-        }))),
-        h('button', {
-          textContent: '↩ Отменить',
-          title: 'Backspace',
-          disabled: !history.length,
-          on: { click: undo },
-        })));
+          h('span', { class: 'muted', textContent: `Осталось оценить: ${queue.length}` })),
+        swipeCard(film, film.year, { yes: 'НРАВИТСЯ', no: 'НЕ НРАВИТСЯ' }, (liked) => choose(film, liked)),
+        h('div', { class: 'actions' },
+          h('button', { class: 'no', textContent: '✕ Не нравится', on: { click: () => choose(film, false) } }),
+          h('button', {
+            textContent: '↩',
+            title: 'Отменить (Backspace)',
+            disabled: !history.length,
+            on: { click: undo },
+          }),
+          h('button', { class: 'yes', textContent: '♥ Нравится', on: { click: () => choose(film, true) } }))));
       keyHandler = (event) => {
         if (event.repeat) return;
-        const bucket = BUCKETS[Number(event.key) - 1];
-        if (bucket) choose(film, bucket.id);
+        if (event.key === 'ArrowRight') choose(film, true);
+        else if (event.key === 'ArrowLeft') choose(film, false);
         else if (event.key === 'Backspace') undo();
       };
     }
@@ -872,12 +868,9 @@
     render();
   }
 
-  // One watched film with its bucket controls, on the ranking screen and on a person's page.
+  // One watched film with its rating controls, on the ranking screen and on a person's page.
   function filmRow(film, refresh) {
-    function setBucket(bucket) {
-      setFilmBucket(film.id, bucket);
-      refresh();
-    }
+    const likedByValue = { '': undefined, yes: true, no: false };
 
     function compareAgain() {
       data.ranking = data.ranking.filter((id) => id !== film.id);
@@ -892,12 +885,18 @@
     }
 
     const select = h('select', {
-      title: 'Корзина',
-      on: { change: () => setBucket(select.value) },
+      title: 'Оценка',
+      on: {
+        change: () => {
+          setFilmLiked(film.id, likedByValue[select.value]);
+          refresh();
+        },
+      },
     },
-    h('option', { value: '', textContent: 'Без корзины' }),
-    BUCKETS.map((bucket) => h('option', { value: bucket.id, textContent: bucket.label })));
-    select.value = film.bucket || '';
+    h('option', { value: '', textContent: 'Не оценено' }),
+    h('option', { value: 'yes', textContent: 'Нравится' }),
+    h('option', { value: 'no', textContent: 'Не нравится' }));
+    select.value = { true: 'yes', false: 'no' }[film.liked] || '';
 
     return h('li', { class: 'film-row' },
       h('span', { class: 'rank', textContent: film.rank || '' }),
@@ -906,7 +905,7 @@
         h('div', { textContent: film.title }),
         h('div', {
           class: 'muted',
-          textContent: film.bucket === 'top' && !film.rank ? `${film.year} · ждёт сравнения` : film.year,
+          textContent: film.liked && !film.rank ? `${film.year} · ждёт сравнения` : film.year,
         })),
       h('div', { class: 'row' },
         select,
@@ -922,20 +921,20 @@
     }
 
     const total = seenFilms(data.answers).length;
-    const unsorted = unsortedFilms(data.answers).length;
+    const unrated = unratedFilms(data.answers).length;
     const pending = pendingFilms(data.answers, data.ranking).length;
     const groups = ratingGroups(data.answers, data.ranking);
 
     show(h('div', { class: 'stack' },
       header('Мой рейтинг',
         h('button', { textContent: '← К списку', on: { click: () => showPeople(backTab) } })),
-      unsorted || pending
+      unrated || pending
         ? h('div', { class: 'row' },
-          unsorted
+          unrated
             ? h('button', {
               class: 'primary',
-              textContent: `Разложить по корзинам: ${unsorted}`,
-              on: { click: () => showSorting(backTab) },
+              textContent: `Оценить: ${unrated}`,
+              on: { click: () => showLiking(backTab) },
             })
             : [],
           pending
@@ -1071,7 +1070,7 @@
   }
 
   document.addEventListener('keydown', (event) => {
-    // Arrow keys on a focused bucket list must change the list, not answer the card.
+    // Arrow keys on a focused rating list must change the list, not answer the card.
     if (event.target.matches('select, input')) return;
     if (keyHandler) keyHandler(event);
   });

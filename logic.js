@@ -5,13 +5,9 @@
   const PEOPLE_LIMIT = 300;
   const DOCUMENTARY_GENRE = 99;
   const SELF_ROLE = /\b(self|himself|herself|themselves|archive footage)\b/i;
-  const TOP_BUCKET = 'top';
-  const BUCKETS = [
-    { id: TOP_BUCKET, label: 'Советую всем' },
-    { id: 'good', label: 'Хорошо' },
-    { id: 'ok', label: 'Нормально' },
-    { id: 'bad', label: 'Плохо' },
-  ];
+  // Buckets of data saved before likes: the first two become liked, the others not.
+  const OLD_BUCKETS = ['top', 'good', 'ok', 'bad'];
+  const LIKED_BUCKETS = new Set(['top', 'good']);
 
   function addPerson(people, person, seenInFilm) {
     if (seenInFilm.has(person.id)) return;
@@ -114,30 +110,39 @@
       .sort((a, b) => (b.at || 0) - (a.at || 0));
   }
 
-  // Seen films the user has not put in a bucket yet, oldest first.
-  function unsortedFilms(answers) {
-    return seenFilms(answers).filter((film) => !film.bucket).reverse();
+  // Seen films the user has not said they liked or not yet, oldest first.
+  function unratedFilms(answers) {
+    return seenFilms(answers).filter((film) => film.liked === undefined).reverse();
   }
 
-  // Top-bucket films that still need comparisons to get their place, oldest first.
+  // Liked films that still need comparisons to get their place, oldest first.
   function pendingFilms(answers, ranking) {
     return seenFilms(answers)
-      .filter((film) => film.bucket === TOP_BUCKET && !ranking.includes(film.id))
+      .filter((film) => film.liked === true && !ranking.includes(film.id))
       .reverse();
   }
 
-  // Drops whatever edits to the answers made stale: only top-bucket films stay ranked,
-  // and an unfinished insertion survives only if the ranking it was started on is unchanged.
+  function migrateAnswer(answer) {
+    if (answer.bucket === undefined) return answer;
+    const { bucket, ...rest } = answer;
+    if (rest.status !== 'seen' || rest.liked !== undefined) return rest;
+    return { ...rest, liked: LIKED_BUCKETS.has(bucket) };
+  }
+
+  // Turns old buckets into likes and drops whatever edits to the answers made stale: only liked
+  // films stay ranked, and an unfinished insertion survives only if its ranking is unchanged.
   function normalizeData(raw) {
-    const answers = raw.answers || {};
-    const isTop = (id) => Number.isInteger(id)
+    const answers = Object.fromEntries(
+      Object.entries(raw.answers || {}).map(([id, answer]) => [id, migrateAnswer(answer)]),
+    );
+    const isLiked = (id) => Number.isInteger(id)
       && Boolean(answers[id])
       && answers[id].status === 'seen'
-      && answers[id].bucket === TOP_BUCKET;
-    const ranking = [...new Set(Array.isArray(raw.ranking) ? raw.ranking : [])].filter(isTop);
+      && answers[id].liked === true;
+    const ranking = [...new Set(Array.isArray(raw.ranking) ? raw.ranking : [])].filter(isLiked);
     const insertion = raw.insertion;
     const insertionIsValid = Boolean(insertion)
-      && isTop(insertion.filmId)
+      && isLiked(insertion.filmId)
       && !ranking.includes(insertion.filmId)
       && insertion.size === ranking.length
       && Number.isInteger(insertion.low)
@@ -170,7 +175,7 @@
   }
 
   // Both devices changed since the last sync: keep each film's latest answer and the newer
-  // side's ranking. A top film only the other side had ranked goes back to waiting for
+  // side's ranking. A liked film only the other side had ranked goes back to waiting for
   // comparisons, and a film removed on one side comes back: neither loses a user's marks.
   function mergeData(local, remote) {
     const answers = { ...remote.answers };
@@ -214,26 +219,26 @@
     return Math.ceil(Math.log2(insertion.high - insertion.low + 1));
   }
 
-  // The rating screen's sections: ranked films first, then the other buckets by title.
+  // The rating screen's sections: liked films by place, then the disliked ones by title.
   function ratingGroups(answers, ranking) {
     const seen = seenFilms(answers);
     const byId = new Map(seen.map((film) => [film.id, film]));
     const byTitle = (a, b) => String(a.title).localeCompare(String(b.title));
-    const groups = BUCKETS.map((bucket) => ({
-      id: bucket.id,
-      label: bucket.label,
-      films: bucket.id === TOP_BUCKET
-        ? [
+    return [
+      {
+        id: 'liked',
+        label: 'Нравится',
+        films: [
           ...ranking.map((id, index) => ({ ...byId.get(id), rank: index + 1 })),
           ...pendingFilms(answers, ranking),
-        ]
-        : seen.filter((film) => film.bucket === bucket.id).sort(byTitle),
-    }));
-    groups.push({ id: null, label: 'Без корзины', films: unsortedFilms(answers) });
-    return groups.filter((group) => group.films.length);
+        ],
+      },
+      { id: 'disliked', label: 'Не нравится', films: seen.filter((film) => film.liked === false).sort(byTitle) },
+      { id: 'unrated', label: 'Не оценено', films: unratedFilms(answers) },
+    ].filter((group) => group.films.length);
   }
 
-  // A person's watched films by bucket. Places stay those of the overall ranking.
+  // A person's watched films by rating. Places stay those of the overall ranking.
   function personGroups(credits, role, answers, ranking) {
     const ids = new Set(sourceFilms(credits, role).map((film) => film.id));
     return ratingGroups(answers, ranking)
@@ -244,13 +249,13 @@
   // Проверяет файл резервной копии перед тем, как заменить им сохранённые данные.
   function parseBackup(text) {
     const data = JSON.parse(text);
-    const bucketIds = BUCKETS.map((bucket) => bucket.id);
     const valid = data && typeof data === 'object'
       && data.answers && typeof data.answers === 'object' && !Array.isArray(data.answers)
       && Object.values(data.answers).every(
         (answer) => answer
           && (answer.status === 'seen' || answer.status === 'unseen')
-          && (answer.bucket === undefined || bucketIds.includes(answer.bucket)),
+          && (answer.bucket === undefined || OLD_BUCKETS.includes(answer.bucket))
+          && (answer.liked === undefined || typeof answer.liked === 'boolean'),
       )
       && (data.ranking === undefined || Array.isArray(data.ranking));
     if (!valid) throw new Error('Это не резервная копия приложения');
@@ -258,13 +263,12 @@
   }
 
   const api = {
-    BUCKETS,
     aggregatePeople,
     buildDeck,
     personFilms,
     personProgress,
     seenFilms,
-    unsortedFilms,
+    unratedFilms,
     pendingFilms,
     normalizeData,
     decideSync,

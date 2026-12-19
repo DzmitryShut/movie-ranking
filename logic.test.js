@@ -6,7 +6,7 @@ const {
   personFilms,
   personProgress,
   seenFilms,
-  unsortedFilms,
+  unratedFilms,
   pendingFilms,
   normalizeData,
   decideSync,
@@ -166,19 +166,43 @@ test('parseBackup принимает свой формат и отвергает
   assert.throws(() => parseBackup('{"answers":[]}'));
   assert.throws(() => parseBackup('{"answers":{"1":{"status":"maybe"}}}'));
   assert.throws(() => parseBackup('{"answers":{"1":{"status":"seen","bucket":"best"}}}'));
+  assert.throws(() => parseBackup('{"answers":{"1":{"status":"seen","liked":"yes"}}}'));
   assert.throws(() => parseBackup('{"answers":{},"ranking":"1,2"}'));
   assert.throws(() => parseBackup('null'));
 });
 
-test('parseBackup сохраняет корзины и рейтинг', () => {
+test('parseBackup сохраняет оценки и рейтинг', () => {
   const answers = {
-    1: { status: 'seen', bucket: 'top' },
-    2: { status: 'seen', bucket: 'top' },
-    3: { status: 'seen', bucket: 'good' },
+    1: { status: 'seen', liked: true },
+    2: { status: 'seen', liked: true },
+    3: { status: 'seen', liked: false },
   };
   const backup = parseBackup(JSON.stringify({ answers, ranking: [2, 1] }));
   assert.deepEqual(backup.ranking, [2, 1]);
-  assert.equal(backup.answers[3].bucket, 'good');
+  assert.equal(backup.answers[3].liked, false);
+});
+
+test('старые корзины становятся оценками: «Советую всем» и «Хорошо» нравятся, остальные нет', () => {
+  const backup = parseBackup(JSON.stringify({
+    answers: {
+      1: { status: 'seen', bucket: 'top', changedAt: 5 },
+      2: { status: 'seen', bucket: 'good' },
+      3: { status: 'seen', bucket: 'ok' },
+      4: { status: 'seen', bucket: 'bad' },
+      5: { status: 'unseen', bucket: 'top' },
+      6: { status: 'seen' },
+      7: { status: 'seen', bucket: 'bad', liked: true },
+    },
+    ranking: [1, 3],
+  }));
+  assert.deepEqual(backup.answers[1], { status: 'seen', liked: true, changedAt: 5 });
+  assert.equal(backup.answers[2].liked, true);
+  assert.equal(backup.answers[3].liked, false);
+  assert.equal(backup.answers[4].liked, false);
+  assert.deepEqual(backup.answers[5], { status: 'unseen' });
+  assert.deepEqual(backup.answers[6], { status: 'seen' }, 'без корзины остаётся без оценки');
+  assert.deepEqual(backup.answers[7], { status: 'seen', liked: true }, 'новая оценка важнее корзины');
+  assert.deepEqual(backup.ranking, [1], 'в рейтинге остаются только понравившиеся');
 });
 
 // Runs one film through binary insertion, answering from a hidden "true" order.
@@ -248,21 +272,21 @@ test('топ-100 с нуля укладывается примерно в 500 с
   assert.ok(total <= 580, `вышло ${total}`);
 });
 
-test('unsortedFilms и pendingFilms идут от старых к новым и не пересекаются', () => {
+test('unratedFilms и pendingFilms идут от старых к новым и не пересекаются', () => {
   const answers = {
     1: { status: 'seen', at: 3 },
     2: { status: 'seen', at: 1 },
     3: { status: 'unseen', at: 2 },
-    4: { status: 'seen', at: 4, bucket: 'top' },
-    5: { status: 'seen', at: 5, bucket: 'top' },
-    6: { status: 'seen', at: 6, bucket: 'top' },
-    7: { status: 'seen', at: 7, bucket: 'good' },
+    4: { status: 'seen', at: 4, liked: true },
+    5: { status: 'seen', at: 5, liked: true },
+    6: { status: 'seen', at: 6, liked: true },
+    7: { status: 'seen', at: 7, liked: false },
   };
-  assert.deepEqual(unsortedFilms(answers).map((f) => f.id), [2, 1]);
+  assert.deepEqual(unratedFilms(answers).map((f) => f.id), [2, 1]);
   assert.deepEqual(pendingFilms(answers, [5]).map((f) => f.id), [4, 6]);
 });
 
-test('normalizeData не теряет старые данные без корзин и рейтинга', () => {
+test('normalizeData не теряет старые данные без оценок и рейтинга', () => {
   const answers = { 1: { status: 'seen', title: 'Начало', at: 1 }, 2: { status: 'unseen' } };
   assert.deepEqual(normalizeData({ answers, done: { 'director:1': true } }), {
     answers,
@@ -289,8 +313,8 @@ test('mergeData берёт по каждому фильму более свеж�
   const local = {
     answers: {
       1: { status: 'seen', title: 'Только тут', at: 1 },
-      2: { status: 'seen', bucket: 'good', at: 1, changedAt: 50 },
-      3: { status: 'seen', bucket: 'bad', at: 1, changedAt: 10 },
+      2: { status: 'seen', liked: true, at: 1, changedAt: 50 },
+      3: { status: 'seen', liked: false, at: 1, changedAt: 10 },
     },
     done: { 'director:1': true },
     ranking: [],
@@ -299,8 +323,8 @@ test('mergeData берёт по каждому фильму более свеж�
   const remote = {
     answers: {
       4: { status: 'unseen', title: 'Только там', at: 2 },
-      2: { status: 'seen', bucket: 'ok', at: 1, changedAt: 40 },
-      3: { status: 'seen', bucket: 'good', at: 1, changedAt: 20 },
+      2: { status: 'seen', liked: false, at: 1, changedAt: 40 },
+      3: { status: 'seen', liked: true, at: 1, changedAt: 20 },
     },
     done: { 'actor:2': true },
     ranking: [],
@@ -308,14 +332,14 @@ test('mergeData берёт по каждому фильму более свеж�
   };
   const merged = mergeData(local, remote);
   assert.deepEqual(Object.keys(merged.answers).sort(), ['1', '2', '3', '4']);
-  assert.equal(merged.answers[2].bucket, 'good', 'новее здесь');
-  assert.equal(merged.answers[3].bucket, 'good', 'новее там');
+  assert.equal(merged.answers[2].liked, true, 'новее здесь');
+  assert.equal(merged.answers[3].liked, true, 'новее там');
   assert.deepEqual(merged.done, { 'director:1': true, 'actor:2': true });
   assert.equal(merged.updatedAt, 100);
 });
 
-test('mergeData оставляет рейтинг более новой стороны, остальной топ ждёт сравнения', () => {
-  const top = (at) => ({ status: 'seen', bucket: 'top', at });
+test('mergeData оставляет рейтинг более новой стороны, остальные понравившиеся ждут сравнения', () => {
+  const top = (at) => ({ status: 'seen', liked: true, at });
   const local = { answers: { 1: top(1), 2: top(2) }, done: {}, ranking: [2, 1], insertion: { filmId: 9 }, updatedAt: 200 };
   const remote = { answers: { 1: top(1), 3: top(3) }, done: {}, ranking: [3, 1], updatedAt: 100 };
   const merged = mergeData(local, remote);
@@ -325,15 +349,15 @@ test('mergeData оставляет рейтинг более новой стор
   assert.deepEqual(mergeData(remote, local).ranking, [2, 1], 'порядок аргументов не важен');
 });
 
-test('mergeData выбрасывает из рейтинга фильм, ушедший из верхней корзины на другой стороне', () => {
+test('mergeData выбрасывает из рейтинга фильм, разонравившийся на другой стороне', () => {
   const local = {
-    answers: { 1: { status: 'seen', bucket: 'top', at: 1 }, 2: { status: 'seen', bucket: 'top', at: 1 } },
+    answers: { 1: { status: 'seen', liked: true, at: 1 }, 2: { status: 'seen', liked: true, at: 1 } },
     done: {},
     ranking: [1, 2],
     updatedAt: 200,
   };
   const remote = {
-    answers: { 1: { status: 'seen', bucket: 'bad', at: 1, changedAt: 150 }, 2: { status: 'seen', bucket: 'top', at: 1 } },
+    answers: { 1: { status: 'seen', liked: false, at: 1, changedAt: 150 }, 2: { status: 'seen', liked: true, at: 1 } },
     done: {},
     ranking: [2],
     updatedAt: 100,
@@ -341,33 +365,34 @@ test('mergeData выбрасывает из рейтинга фильм, уше�
   assert.deepEqual(mergeData(local, remote).ranking, [2]);
 });
 
-test('normalizeData убирает из рейтинга всё, что больше не в верхней корзине', () => {
+test('normalizeData убирает из рейтинга всё, что больше не нравится', () => {
   const data = normalizeData({
     answers: {
-      1: { status: 'seen', bucket: 'top' },
-      2: { status: 'seen', bucket: 'good' },
-      3: { status: 'unseen', bucket: 'top' },
-      4: { status: 'seen', bucket: 'top' },
+      1: { status: 'seen', liked: true },
+      2: { status: 'seen', liked: false },
+      3: { status: 'unseen', liked: true },
+      4: { status: 'seen', liked: true },
+      5: { status: 'seen' },
     },
-    ranking: [4, 2, 3, 99, 'x', 1, 4],
+    ranking: [4, 2, 3, 5, 99, 'x', 1, 4],
   });
   assert.deepEqual(data.ranking, [4, 1]);
 });
 
 test('normalizeData сохраняет начатую вставку, только пока рейтинг не менялся', () => {
   const answers = {
-    1: { status: 'seen', bucket: 'top' },
-    2: { status: 'seen', bucket: 'top' },
-    3: { status: 'seen', bucket: 'top' },
+    1: { status: 'seen', liked: true },
+    2: { status: 'seen', liked: true },
+    3: { status: 'seen', liked: true },
   };
   const insertion = { filmId: 3, low: 1, high: 2, size: 2 };
   assert.deepEqual(normalizeData({ answers, ranking: [1, 2], insertion }).insertion, insertion);
   assert.equal(normalizeData({ answers, ranking: [1], insertion }).insertion, null, 'рейтинг изменился');
   assert.equal(normalizeData({ answers, ranking: [1, 2, 3], insertion }).insertion, null, 'фильм уже в рейтинге');
   assert.equal(
-    normalizeData({ answers: { ...answers, 3: { status: 'seen', bucket: 'ok' } }, ranking: [1, 2], insertion }).insertion,
+    normalizeData({ answers: { ...answers, 3: { status: 'seen', liked: false } }, ranking: [1, 2], insertion }).insertion,
     null,
-    'фильм ушёл из верхней корзины',
+    'фильм разонравился',
   );
   assert.equal(
     normalizeData({ answers, ranking: [1, 2], insertion: { ...insertion, high: 9 } }).insertion,
@@ -378,13 +403,13 @@ test('normalizeData сохраняет начатую вставку, тольк
 
 test('personGroups показывает только фильмы человека и сохраняет места общего рейтинга', () => {
   const answers = {
-    1: { status: 'seen', title: 'Его первый', bucket: 'top', at: 1 },
-    2: { status: 'seen', title: 'Чужой', bucket: 'top', at: 2 },
-    3: { status: 'seen', title: 'Его второй', bucket: 'top', at: 3 },
-    4: { status: 'seen', title: 'Его хороший', bucket: 'good', at: 4 },
-    5: { status: 'seen', title: 'Его без корзины', at: 5 },
+    1: { status: 'seen', title: 'Его первый', liked: true, at: 1 },
+    2: { status: 'seen', title: 'Чужой', liked: true, at: 2 },
+    3: { status: 'seen', title: 'Его второй', liked: true, at: 3 },
+    4: { status: 'seen', title: 'Его ждёт сравнения', liked: true, at: 4 },
+    5: { status: 'seen', title: 'Его без оценки', at: 5 },
     6: { status: 'unseen', title: 'Его не видел', at: 6 },
-    7: { status: 'seen', title: 'Продюсировал', bucket: 'bad', at: 7 },
+    7: { status: 'seen', title: 'Продюсировал', liked: false, at: 7 },
   };
   const credits = {
     crew: [
@@ -399,11 +424,10 @@ test('personGroups показывает только фильмы человек
   };
   const groups = personGroups(credits, 'director', answers, [2, 1, 3]);
 
-  assert.deepEqual(groups.map((g) => g.id), ['top', 'good', 'bad', null]);
-  assert.deepEqual(groups[0].films.map((f) => [f.id, f.rank]), [[1, 2], [3, 3]]);
-  assert.deepEqual(groups[1].films.map((f) => f.id), [4]);
-  assert.deepEqual(groups[2].films.map((f) => f.id), [7]);
-  assert.deepEqual(groups[3].films.map((f) => f.id), [5]);
+  assert.deepEqual(groups.map((g) => g.id), ['liked', 'disliked', 'unrated']);
+  assert.deepEqual(groups[0].films.map((f) => [f.id, f.rank]), [[1, 2], [3, 3], [4, undefined]]);
+  assert.deepEqual(groups[1].films.map((f) => f.id), [7]);
+  assert.deepEqual(groups[2].films.map((f) => f.id), [5]);
 });
 
 test('personGroups для актёра берёт только его роли', () => {
@@ -413,18 +437,18 @@ test('personGroups для актёра берёт только его роли',
   assert.deepEqual(groups.map((g) => g.films.map((f) => f.id)), [[1]]);
 });
 
-test('ratingGroups: сначала места рейтинга, остальные корзины по названию, пустых нет', () => {
+test('ratingGroups: понравившиеся по местам, остальные по названию, без оценки в конце', () => {
   const groups = ratingGroups({
-    1: { status: 'seen', title: 'Первый', bucket: 'top', at: 1 },
-    2: { status: 'seen', title: 'Второй', bucket: 'top', at: 2 },
-    3: { status: 'seen', title: 'Ждёт сравнения', bucket: 'top', at: 3 },
-    4: { status: 'seen', title: 'Яблоко', bucket: 'ok', at: 4 },
-    5: { status: 'seen', title: 'Арбуз', bucket: 'ok', at: 5 },
-    6: { status: 'seen', title: 'Без корзины', at: 6 },
+    1: { status: 'seen', title: 'Первый', liked: true, at: 1 },
+    2: { status: 'seen', title: 'Второй', liked: true, at: 2 },
+    3: { status: 'seen', title: 'Ждёт сравнения', liked: true, at: 3 },
+    4: { status: 'seen', title: 'Яблоко', liked: false, at: 4 },
+    5: { status: 'seen', title: 'Арбуз', liked: false, at: 5 },
+    6: { status: 'seen', title: 'Без оценки', at: 6 },
     7: { status: 'unseen', title: 'Не видел', at: 7 },
   }, [2, 1]);
 
-  assert.deepEqual(groups.map((g) => g.id), ['top', 'ok', null]);
+  assert.deepEqual(groups.map((g) => g.id), ['liked', 'disliked', 'unrated']);
   assert.deepEqual(groups[0].films.map((f) => [f.id, f.rank]), [[2, 1], [1, 2], [3, undefined]]);
   assert.deepEqual(groups[1].films.map((f) => f.title), ['Арбуз', 'Яблоко']);
   assert.deepEqual(groups[2].films.map((f) => f.id), [6]);
